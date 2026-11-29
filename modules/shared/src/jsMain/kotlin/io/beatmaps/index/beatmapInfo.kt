@@ -132,12 +132,8 @@ val beatmapInfo = fcmemo<BeatmapInfoProps>("beatmapInfo") { props ->
                                 type = ButtonType.button
 
                                 className = ClassName(
-                                    "btn btn-sm ms-2 playlist-difficulty-toggle " +
-                                        if (props.editingDifficulties == true) {
-                                            "btn-info"
-                                        } else {
-                                            "btn-link text-info"
-                                        }
+                                    "btn btn-sm ms-2 text-info playlist-difficulty-toggle" +
+                                        if (props.editingDifficulties == true) " is-editing" else ""
                                 )
 
                                 val label = if (props.editingDifficulties == true) {
