@@ -28,16 +28,28 @@ external interface PlaylistMapEditableProps : Props {
 
 var playlistMapEditable = fcmemo<PlaylistMapEditableProps>("playlistMapEditable") { props ->
     val (selected, setSelected) = useState(props.difficulties.orEmpty())
+    val (pending, setPending) = useState(selected)
     val (saving, setSaving) = useState(false)
     val (editing, setEditing) = useState(false)
 
     fun toggleDifficulty(difficulty: PlaylistDifficulty) {
         if (saving) return
 
-        val updated = if (difficulty in selected) {
-            selected - difficulty
-        } else {
-            selected + difficulty
+        setPending(
+            if (difficulty in pending) {
+                pending - difficulty
+            } else {
+                pending + difficulty
+            }
+        )
+    }
+
+    fun saveDifficulties() {
+        if (saving) return
+
+        if (pending.toSet() == selected.toSet()) {
+            setEditing(false)
+            return
         }
 
         setSaving(true)
@@ -46,12 +58,15 @@ var playlistMapEditable = fcmemo<PlaylistMapEditableProps>("playlistMapEditable"
             "${Config.apibase}/playlists/id/${props.playlistKey}/add",
             PlaylistMapRequest(
                 props.obj.id,
-                difficulties = updated
+                difficulties = pending
             ),
             generateConfig<PlaylistMapRequest, ActionResponse>()
         ).then { response ->
             if (response.data.success) {
-                setSelected(updated)
+                setSelected(pending)
+                setEditing(false)
+            } else {
+                console.error("Failed to update playlist difficulties", response.data)
             }
             setSaving(false)
         }.catch {
@@ -78,10 +93,10 @@ var playlistMapEditable = fcmemo<PlaylistMapEditableProps>("playlistMapEditable"
             obj = props.obj
             version = props.obj.publishedVersion()
             audio = props.audio
-            selectedDifficulties = selected
+            selectedDifficulties = if (editing) pending else selected
             editingDifficulties = editing
 
-            onToggleDifficulty = if (editing) {
+            onToggleDifficulty = if (editing && !saving) {
                 { difficulty -> toggleDifficulty(difficulty) }
             } else {
                 null
@@ -89,7 +104,12 @@ var playlistMapEditable = fcmemo<PlaylistMapEditableProps>("playlistMapEditable"
 
             onEditDifficulties = {
                 if (!saving) {
-                    setEditing(!editing)
+                    if (editing) {
+                        saveDifficulties()
+                    } else {
+                        setPending(selected)
+                        setEditing(true)
+                    }
                 }
             }
         }

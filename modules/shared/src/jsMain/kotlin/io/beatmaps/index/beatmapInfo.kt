@@ -137,9 +137,9 @@ val beatmapInfo = fcmemo<BeatmapInfoProps>("beatmapInfo") { props ->
                                 )
 
                                 val label = if (props.editingDifficulties == true) {
-                                    "Done highlighting"
+                                    "Save difficulty highlights"
                                 } else {
-                                    "Highlight playlist difficulties"
+                                    "Edit difficulty highlights"
                                 }
 
                                 title = label

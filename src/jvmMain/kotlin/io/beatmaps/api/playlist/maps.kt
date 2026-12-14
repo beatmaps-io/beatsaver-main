@@ -12,10 +12,10 @@ import io.beatmaps.api.PlaylistBatchRequest
 import io.beatmaps.api.PlaylistMapRequest
 import io.beatmaps.api.UserApiException
 import io.beatmaps.api.getMaxMap
-import io.beatmaps.common.PlaylistDifficulty
 import io.beatmaps.common.amqp.pub
 import io.beatmaps.common.api.EMapState
 import io.beatmaps.common.db.NowExpression
+import io.beatmaps.common.db.arrayAgg
 import io.beatmaps.common.db.updateReturning
 import io.beatmaps.common.db.upsert
 import io.beatmaps.common.dbo.Beatmap
@@ -34,6 +34,7 @@ import io.ktor.server.routing.Route
 import org.jetbrains.exposed.exceptions.ExposedSQLException
 import org.jetbrains.exposed.sql.Expression
 import org.jetbrains.exposed.sql.JoinType
+import org.jetbrains.exposed.sql.Op
 import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
@@ -204,43 +205,31 @@ fun Route.playlistMaps() {
                                 val mapId = pmr.mapId.toInt(16)
                                 val selected = preferred.distinct()
 
-                                val existingIds = PlaylistMap
-                                    .select(PlaylistMap.difficultyIds)
-                                    .where {
-                                        (PlaylistMap.playlistId eq playlist.id.value) and
-                                            (PlaylistMap.mapId eq mapId)
-                                    }
-                                    .firstOrNull()?.get(PlaylistMap.difficultyIds).orEmpty()
-
-                                val available = Difficulty
-                                    .join(Versions, JoinType.INNER, Difficulty.versionId, Versions.id)
-                                    .select(Difficulty.id, Difficulty.characteristic, Difficulty.difficulty, Versions.state)
-                                    .where { Difficulty.mapId eq mapId }
-                                    .orderBy(Versions.uploaded, SortOrder.DESC)
-                                    .map {
-                                        Triple(
-                                            PlaylistDifficulty(
-                                                it[Difficulty.characteristic],
-                                                it[Difficulty.difficulty]
-                                            ),
-                                            it[Difficulty.id].value,
-                                            it[Versions.state] == EMapState.Published
-                                        )
-                                    }
-
-                                val selectedIds = selected.map { selection ->
-                                    available.firstOrNull {
-                                        it.first == selection && it.second in existingIds
-                                    }?.second ?: available.firstOrNull {
-                                        it.first == selection && it.third
-                                    }?.second ?: throw UserApiException("Invalid selected difficulty")
+                                val newDiffIds = selected.ifEmpty { null }?.let { selArr ->
+                                    Difficulty
+                                        .join(Versions, JoinType.INNER, Difficulty.versionId, Versions.id)
+                                        .select(arrayAgg(Difficulty.id))
+                                        .where {
+                                            (Difficulty.mapId eq mapId) and
+                                                (Versions.state eq EMapState.Published) and
+                                                selArr.fold(Op.FALSE as Op<Boolean>) { acc, difficulty ->
+                                                    acc or (
+                                                        (Difficulty.difficulty eq difficulty.name) and
+                                                            (Difficulty.characteristic eq difficulty.characteristic)
+                                                        )
+                                                }
+                                        }
                                 }
 
                                 PlaylistMap.update({
                                     (PlaylistMap.playlistId eq playlist.id.value) and
                                         (PlaylistMap.mapId eq mapId)
                                 }) {
-                                    it[PlaylistMap.difficultyIds] = selectedIds.takeIf { it.isNotEmpty() }
+                                    if (newDiffIds == null) {
+                                        it[PlaylistMap.difficultyIds] = null
+                                    } else {
+                                        it[PlaylistMap.difficultyIds] = newDiffIds
+                                    }
                                 } > 0
                             } else {
                                 applyPlaylistChange(
