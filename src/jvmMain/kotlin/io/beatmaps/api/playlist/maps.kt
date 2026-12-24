@@ -13,10 +13,13 @@ import io.beatmaps.api.PlaylistMapRequest
 import io.beatmaps.api.UserApiException
 import io.beatmaps.api.getMaxMap
 import io.beatmaps.common.amqp.pub
+import io.beatmaps.common.api.EMapState
 import io.beatmaps.common.db.NowExpression
+import io.beatmaps.common.db.arrayAgg
 import io.beatmaps.common.db.updateReturning
 import io.beatmaps.common.db.upsert
 import io.beatmaps.common.dbo.Beatmap
+import io.beatmaps.common.dbo.Difficulty
 import io.beatmaps.common.dbo.Playlist
 import io.beatmaps.common.dbo.PlaylistDao
 import io.beatmaps.common.dbo.PlaylistMap
@@ -30,6 +33,8 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import org.jetbrains.exposed.exceptions.ExposedSQLException
 import org.jetbrains.exposed.sql.Expression
+import org.jetbrains.exposed.sql.JoinType
+import org.jetbrains.exposed.sql.Op
 import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
@@ -40,6 +45,7 @@ import org.jetbrains.exposed.sql.floatLiteral
 import org.jetbrains.exposed.sql.intLiteral
 import org.jetbrains.exposed.sql.or
 import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 import org.postgresql.util.PSQLException
 
 fun Route.playlistMaps() {
@@ -187,14 +193,53 @@ fun Route.playlistMaps() {
                         )?.firstOrNull()?.let { row ->
                             val playlist = PlaylistDao.wrapRow(row)
                             val newOrder = pmr.order
+                            val preferred = pmr.difficulties
 
                             // Only perform these operations once we've verified the owner is logged in
                             // and the playlist exists (as above)
-                            if (applyPlaylistChange(playlist.id.value, pmr.inPlaylist == true, pmr.mapId.toInt(16), newOrder)) {
-                                playlist.id.value
+                            val changed = if (preferred != null) {
+                                if (preferred.size > 40) {
+                                    throw UserApiException("Too many selected difficulties")
+                                }
+
+                                val mapId = pmr.mapId.toInt(16)
+                                val selected = preferred.distinct()
+
+                                val newDiffIds = selected.ifEmpty { null }?.let { selArr ->
+                                    Difficulty
+                                        .join(Versions, JoinType.INNER, Difficulty.versionId, Versions.id)
+                                        .select(arrayAgg(Difficulty.id))
+                                        .where {
+                                            (Difficulty.mapId eq mapId) and
+                                                (Versions.state eq EMapState.Published) and
+                                                selArr.fold(Op.FALSE as Op<Boolean>) { acc, difficulty ->
+                                                    acc or (
+                                                        (Difficulty.difficulty eq difficulty.name) and
+                                                            (Difficulty.characteristic eq difficulty.characteristic)
+                                                        )
+                                                }
+                                        }
+                                }
+
+                                PlaylistMap.update({
+                                    (PlaylistMap.playlistId eq playlist.id.value) and
+                                        (PlaylistMap.mapId eq mapId)
+                                }) {
+                                    if (newDiffIds == null) {
+                                        it[PlaylistMap.difficultyIds] = null
+                                    } else {
+                                        it[PlaylistMap.difficultyIds] = newDiffIds
+                                    }
+                                } > 0
                             } else {
-                                0
+                                applyPlaylistChange(
+                                    playlist.id.value,
+                                    pmr.inPlaylist == true,
+                                    pmr.mapId.toInt(16),
+                                    newOrder
+                                )
                             }
+                            if (changed) playlist.id.value else 0
                         }
                 }
             } catch (_: PlaylistChangeException) {

@@ -2251,6 +2251,38 @@ body:has(.embed) {
   }
 }
 
+.playlist .diffs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  .badge {
+    margin-top: 0;
+  }
+  .playlist-diff-selected {
+    box-shadow: 0 0 0 2px #fff;
+  }
+  &:has(.playlist-diff-selected) .badge:not(.playlist-diff-selected) {
+    opacity: 0.5;
+  }
+}
+.playlist-difficulty-toggle {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  transition: background-color 0.2s;
+}
+.playlist .beatmap:hover .playlist-difficulty-toggle {
+  background-color: #444;
+}
+.playlist .beatmap .playlist-difficulty-toggle {
+  &:hover, &.is-editing {
+    background-color: #222;
+  }
+}
+
 @include media-breakpoint-up(xxl) {
   .search-results {
     .playlist-card {

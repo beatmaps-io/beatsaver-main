@@ -22,6 +22,7 @@ import io.beatmaps.api.util.getWithOptions
 import io.beatmaps.common.Config
 import io.beatmaps.common.Folders
 import io.beatmaps.common.ModChecker
+import io.beatmaps.common.PlaylistDifficulty
 import io.beatmaps.common.SearchPlaylistConfig
 import io.beatmaps.common.api.EMapState
 import io.beatmaps.common.api.EPlaylistType
@@ -80,6 +81,20 @@ import kotlin.time.Duration.Companion.seconds
 import io.beatmaps.common.dbo.Playlist as PlaylistTable
 
 fun Route.playlistSingle() {
+    fun resolvePlaylistDifficulties(ids: Collection<Int>): Map<Int, PlaylistDifficulty> =
+        if (ids.isEmpty()) {
+            emptyMap()
+        } else {
+            Difficulty
+                .select(Difficulty.id, Difficulty.characteristic, Difficulty.difficulty)
+                .where { Difficulty.id.inList(ids) }
+                .associate { row ->
+                    row[Difficulty.id].value to PlaylistDifficulty(
+                        row[Difficulty.characteristic],
+                        row[Difficulty.difficulty]
+                    )
+                }
+        }
     suspend fun performSearchForPlaylist(playlistId: Int, userId: Int?, config: SearchPlaylistConfig, cdnPrefix: String, page: Long, pageSize: Int, call: ApplicationCall): List<MapDetailWithOrder> {
         val offset = page.toInt() * pageSize
         val actualPageSize = Integer.min(offset + pageSize, Integer.min(PlaylistConstants.MAX_SEARCH_MAPS, config.mapCount)) - offset
@@ -201,7 +216,7 @@ fun Route.playlistSingle() {
                     val mapsSubQuery = PlaylistMap
                         .join(Beatmap, JoinType.INNER, PlaylistMap.mapId, Beatmap.id) { Beatmap.deletedAt.isNull() }
                         .joinVersions()
-                        .select(PlaylistMap.mapId, PlaylistMap.order)
+                        .select(PlaylistMap.mapId, PlaylistMap.order, PlaylistMap.difficultyIds)
                         .where {
                             (PlaylistMap.playlistId eq id)
                         }
@@ -209,7 +224,7 @@ fun Route.playlistSingle() {
                         .limit(page, PlaylistConstants.PAGE_SIZE)
                         .alias("subquery")
 
-                    val orderList = mutableListOf<Float>()
+                    val mapOptions = mutableListOf<Pair<Float, List<Int>?>>()
                     val maps = mapsSubQuery
                         .join(Beatmap, JoinType.INNER, mapsSubQuery[PlaylistMap.mapId], Beatmap.id)
                         .joinVersions(true)
@@ -222,12 +237,25 @@ fun Route.playlistSingle() {
                             (Beatmap.deletedAt.isNull())
                         }
                         .complexToBeatmap {
-                            orderList.add(it[mapsSubQuery[PlaylistMap.order]])
+                            mapOptions.add(
+                                it[mapsSubQuery[PlaylistMap.order]] to
+                                    it[mapsSubQuery[PlaylistMap.difficultyIds]]
+                            )
                         }
                         .map {
                             MapDetail.from(it, cdnPrefix)
                         }
-                    maps.zip(orderList).map { MapDetailWithOrder(it.first, it.second) }
+
+                    val resolved = resolvePlaylistDifficulties(
+                        mapOptions.flatMap { it.second.orEmpty() }.distinct()
+                    )
+                    maps.zip(mapOptions).map { (map, options) ->
+                        MapDetailWithOrder(
+                            map,
+                            options.first,
+                            options.second?.mapNotNull(resolved::get)
+                        )
+                    }
                 }
             }
 
@@ -273,25 +301,51 @@ fun Route.playlistSingle() {
                         PlaylistFull.from(it, cdnPrefix())
                     }
 
-            fun getMapsInPlaylist() =
-                PlaylistMap
+            fun getMapsInPlaylist(): List<PlaylistSong> {
+                val selections = mutableMapOf<Int, List<Int>?>()
+
+                val maps = PlaylistMap
                     .join(Beatmap, JoinType.INNER, PlaylistMap.mapId, Beatmap.id)
-                    .joinVersions()
+                    .joinVersions(true)
                     .selectAll()
                     .where {
-                        (PlaylistMap.playlistId eq req.id?.orNull()) and (Beatmap.deletedAt.isNull())
+                        (PlaylistMap.playlistId eq req.id?.orNull()) and
+                            Beatmap.deletedAt.isNull()
                     }
                     .orderBy(PlaylistMap.order)
-                    .complexToBeatmap()
-                    .mapNotNull { map ->
-                        map.versions.values.firstOrNull { v -> v.state == EMapState.Published }?.let { v ->
+                    .complexToBeatmap { row ->
+                        selections[row[PlaylistMap.mapId].value] =
+                            row[PlaylistMap.difficultyIds]
+                    }
+
+                val resolved = resolvePlaylistDifficulties(
+                    selections.values.flatMap { it.orEmpty() }.distinct()
+                )
+
+                return maps.mapNotNull { map ->
+                    map.versions.values
+                        .firstOrNull { v -> v.state == EMapState.Published }
+                        ?.let { v ->
+                            val validSelections = selections[map.id.value]
+                                .orEmpty()
+                                .mapNotNull(resolved::get)
+                                .filter { selected ->
+                                    v.difficulties.values.any { available ->
+                                        available.characteristic == selected.characteristic &&
+                                            available.difficulty == selected.name
+                                    }
+                                }
+                                .takeIf { it.isNotEmpty() }
+
                             PlaylistSong(
-                                Integer.toHexString(map.id.value),
-                                v.hash,
-                                map.name
+                                key = Integer.toHexString(map.id.value),
+                                hash = v.hash,
+                                songName = map.name,
+                                difficulties = validSelections
                             )
                         }
-                    }
+                }
+            }
 
             val playlist = getPlaylist()
             val config = playlist?.config
